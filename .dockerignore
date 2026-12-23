@@ -1,0 +1,28 @@
+# Keep the build context clean: no VCS data, no in-tree build products
+# from a previous local ./configure && make (they would break the
+# container build).
+.git
+.claude
+Dockerfile
+.dockerignore
+
+**/*.o
+**/*.lo
+**/*.la
+**/*.so
+**/.libs
+**/.deps
+**/Makefile
+config.h
+config.log
+config.status
+libtool
+stamp-h1
+autom4te.cache
+aclocal.m4
+autogen.log
+build
+
+# Local printer/punch output
+/print*.txt
+/punch*.txt
