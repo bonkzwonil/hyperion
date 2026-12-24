@@ -1,0 +1,93 @@
+Running Hercules in a Docker container
+======================================
+
+The Dockerfile in the top-level directory builds Hercules from the source
+tree and produces a small runtime image (based on ubuntu:24.04) containing
+only the installed Hercules files (/app) and their runtime libraries.
+
+
+Building the image
+------------------
+
+    docker build -t hercules .
+
+The build uses the bundled external packages (crypto, decNumber, SoftFloat,
+telnet), which are prebuilt for x86_64, so the image must be built for an
+x86_64 (amd64) host.
+
+The .dockerignore file keeps in-tree build products (*.o, *.lo, Makefile,
+config.status, ...) out of the build context, so the image builds cleanly
+even if you have previously run ./configure && make in your checkout.
+
+Configure options used:
+
+    --enable-cckd-bzip2 --enable-het-bzip2 --enable-optimization=yes
+    --prefix=/app
+
+
+Running Hercules
+----------------
+
+Create a working directory containing your hercules.cnf and any DASD,
+tape, card or printer files it references, then mount it at /hercules:
+
+    docker run -it --rm --cap-add SYS_NICE \
+        -p 3270:3270 -p 8081:8081 \
+        -v "$PWD/work:/hercules" \
+        hercules
+
+/hercules is the working directory inside the container, so relative paths
+in hercules.cnf resolve against your mounted directory. Printer and punch
+output files are written there as well.
+
+By default the container runs "hercules -f hercules.cnf". Any arguments
+given after the image name replace that and are passed to hercules:
+
+    docker run -it --rm -v "$PWD/work:/hercules" hercules -f myconf.cnf
+
+Since the console is interactive, always use -it (or at least -i).
+
+
+Ports
+-----
+
+    3270   TN3270 console (CNSLPORT 3270 in hercules.cnf)
+    8081   HTTP server, if configured (HTTP PORT 8081 ...)
+
+Only publish (-p) the ports your configuration actually uses. Connect a
+3270 emulator (e.g. c3270, x3270) to localhost:3270.
+
+
+Thread priorities
+-----------------
+
+Hercules tries to raise the priority of some of its threads. Without the
+SYS_NICE capability this fails with:
+
+    HHC00109E set_thread_priority( 5 ) failed: Operation not permitted
+    HHC00110W Defaulting all threads to priority 1
+
+Hercules continues to run normally. Add --cap-add SYS_NICE to the
+"docker run" command to avoid the message.
+
+
+Utilities
+---------
+
+All Hercules utilities (dasdinit, dasdload, hetinit, tapemap, ...) are in
+the image's PATH and can be run the same way, for example:
+
+    docker run --rm -v "$PWD/work:/hercules" --entrypoint dasdinit \
+        hercules -z mydisk.3390 3390-3 VOL001
+
+
+Networking
+----------
+
+Network devices that need TUN/TAP (CTCI, LCS, QETH) require extra
+privileges, e.g.:
+
+    --cap-add NET_ADMIN --device /dev/net/tun
+
+Their setup depends on your host and is not covered here; see the
+Hercules documentation in the html directory.
