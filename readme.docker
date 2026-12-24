@@ -47,6 +47,12 @@ given after the image name replace that and are passed to hercules:
 
 Since the console is interactive, always use -it (or at least -i).
 
+Files created in the mounted directory (DASD images, printer output, ...)
+are owned by root by default. To create them with your own user and group
+instead, add:
+
+    --user "$(id -u):$(id -g)"
+
 
 Ports
 -----

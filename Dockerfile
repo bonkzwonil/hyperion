@@ -40,7 +40,7 @@ FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libbz2-1.0 zlib1g libltdl7 \
+ && apt-get install -y --no-install-recommends libbz2-1.0 zlib1g libltdl7 netbase \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app /app
