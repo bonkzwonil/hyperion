@@ -74,7 +74,11 @@ SYS_NICE capability this fails with:
     HHC00110W Defaulting all threads to priority 1
 
 Hercules continues to run normally. Add --cap-add SYS_NICE to the
-"docker run" command to avoid the message.
+"docker run" command to avoid the message. This only has an effect when
+the container runs as root (the default): with --user, Docker does not
+grant the capability to the non-root process, so the message (and
+HHC00018W "Hercules is NOT running in elevated mode") is expected and
+harmless.
 
 
 Utilities
