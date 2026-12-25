@@ -21,8 +21,27 @@ even if you have previously run ./configure && make in your checkout.
 
 Configure options used:
 
-    --enable-cckd-bzip2 --enable-het-bzip2 --enable-optimization=yes
-    --prefix=/app
+    --enable-cckd-bzip2 --enable-het-bzip2 --prefix=/app
+    --enable-optimization="${OPT_FLAGS} ${PGO_FLAGS}"  (see "Optimization")
+
+
+Optimization
+------------
+
+The image is built with profile guided optimization (PGO). The profile in
+pgo/profile-gcc13.tar was recorded on MVS 3.8j (IPL, LINPACK in FORTRAN H, a
+prime sieve in assembler and one in FORTRAN H). Compared with
+--enable-optimization=yes and Ubuntu's default hardening flags this saves about
+9% of the CPU time on these programs. Changing only the flags (-O2, -O3, LTO,
+-fno-gcse, no hardening) stayed within 3%.
+
+  * The profile only fits gcc 13 (ubuntu:24.04). For another compiler, record a
+    new one or build without it:  docker build --build-arg PGO_FLAGS= ...
+  * After larger source changes the profile of the changed functions is ignored;
+    the build still works, the gain shrinks. Record it again now and then.
+  * -march=native: the image runs only on CPUs like that of the build host. For
+    another machine pass OPT_FLAGS with e.g. -march=x86-64-v3 instead.
+  * OPT_FLAGS switches off Ubuntu's hardening (CET, stack protector, FORTIFY).
 
 
 Running Hercules

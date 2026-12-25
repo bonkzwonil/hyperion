@@ -24,11 +24,21 @@ RUN apt-get update \
 WORKDIR /build
 COPY . .
 
-RUN ./autogen.sh \
- && ./configure \
+# Optimization flags, measured with LINPACK and prime sieves on MVS 3.8j; see
+# "Optimization" in readme.docker. pgo/profile-gcc13.tar holds the profile
+# (.gcda files), which gcc looks for next to each object file. It is a tar because
+# .gitignore and .dockerignore drop .libs directories.
+ARG OPT_FLAGS="-O3 -march=native -minline-stringops-dynamically -fomit-frame-pointer -fno-semantic-interposition -fno-plt -fcf-protection=none -fno-stack-protector -fno-stack-clash-protection -U_FORTIFY_SOURCE"
+ARG PGO_FLAGS="-fprofile-use -fprofile-partial-training -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch"
+ARG OPT_LDFLAGS="-Wl,-Bsymbolic"
+
+RUN tar xf pgo/profile-gcc13.tar \
+ && test -f .libs/cpu.gcda \
+ && ./autogen.sh \
+ && LDFLAGS="${OPT_LDFLAGS}" ./configure \
         --enable-cckd-bzip2 \
         --enable-het-bzip2 \
-        --enable-optimization=yes \
+        --enable-optimization="${OPT_FLAGS} ${PGO_FLAGS}" \
         --prefix=/app \
  && make -j"$(nproc)" \
  && make install
