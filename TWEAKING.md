@@ -95,5 +95,46 @@ tries to open it each time: 15,685 times in one FORTRAN job, now 14. The text is
 Checked: Hercules tests as above; complete listings of assembler, FORTRAN, COBOL (KICKS) and IDCAMS jobs (74,000 lines) differ only in times
 and in the scratch volumes and data set names MVS chose. Not checked: tape, CTC and network devices, except for the Hercules tests.
 
+## Locks, thread names, web console (branch worktree-perf2)
+
+Host CPU seconds, best of 5, two independent runs against the previous branch (sections 1-8):
+
+| job | before | after | faster | MIPS (stock build -> now) |
+|---|---|---|---|---|
+| FORTRAN H compile | 0.94 / 0.98 | 0.85 / 0.89 | 9 to 13 % | 33 -> 50 |
+| assembler (IFOX00) | 2.15 / 2.31 | 2.11 / 2.23 | 3 to 6 % | 44 -> 56 |
+| LINPACK, PRIMASM, PRIMFORH | | | 0 (-2 to +2 %, noise) | |
+
+### 9. Bookkeeping of a lock only if a thread has to wait (hthreads.c)
+Every `obtain_lock` took the global mutex of the threads list twice, searched and reordered that list, did
+`free` + `strdup` of the source location and took one more mutex per lock. All of it is only needed to answer
+"who waits for what" (deadlock detection, `threads waiting`), so it is now done when `trylock` says busy.
+Each thread keeps a thread-local pointer to its own list entry. The internal `il_locklock` is gone: nobody
+read the fields under it. The owner is now cleared BEFORE the unlock; done afterwards it could wipe out the
+entry of the next owner. Which locks are taken where has not changed.
+
+### 10. Thread name of device threads only if it changes (channel.c)
+Each I/O set the thread name twice (`prctl`, list mutex, `strdup`): device, then "idle". Now the name is set if
+the device changes, and to "idle dev thrd" only after 100 ms without work. 11,057 -> 627 `prctl` per FORTRAN job.
+
+### 11. Web console: one send() per line instead of per character (cgibin.c)
+A syslog page took about 9,600 `send` calls. The escaping of `< > &` also sent a stray NUL byte each time.
+
+### Tests of 9 to 11
+`make check` tests against the unchanged build: 49 of 32,049 lines differ, exactly as between two runs of the
+unchanged build (second round: 46 and 46). 74,000 lines of compiler, assembler and IDCAMS listings differ only in
+times and scratch names. 32 jobs with both CPUs busy and 10,152 web requests: RC 0, no errors, `locks` and
+`threads` commands work.
+
+### Open: JES2 stopped once
+One of the test runs with this branch saw JES2 stop for 22 s while it was reading a deck; it went on when a started
+task ended. It did not happen again: 230 more large decks and 108,000 reader I/Os with this branch, none with the
+unchanged build either (190 decks, 93,000 I/Os). The cause is unknown; a timing problem made visible by the
+cheaper locks cannot be excluded.
+
+Not to be confused with this one, which the unchanged build has too, also with one CPU: if a new deck
+arrives on the socket reader right after the end of the previous one, JES2 can miss it. `$D U,RDR1` shows INACTIVE
+although a client is connected; `$S RDR1` helps.
+
 ## Is a JIT worth it?
 See jit/README.md.

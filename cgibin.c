@@ -262,6 +262,55 @@ void cgibin_psw(WEBBLK *webblk)
 }
 
 /*-------------------------------------------------------------------*/
+/* Send text, some characters replaced. In one piece: a system call  */
+/* for each character would mean thousands of them for each page.    */
+/*-------------------------------------------------------------------*/
+static void send_escaped( WEBBLK* webblk, const char* text, size_t n,
+                          const char* (*escape)( char c ))
+{
+    char   buf[ 8192 ];
+    size_t len = 0;
+
+    for (; n; n--, text++)
+    {
+        const char* esc = escape( *text );
+        if (esc)
+        {
+            size_t esclen = strlen( esc );
+            memcpy( buf + len, esc, esclen );
+            len += esclen;
+        }
+        else
+            buf[ len++ ] = *text;
+
+        if (len > sizeof( buf ) - 16)   /* (longer than any escape)  */
+        {
+            if (write_socket( webblk->sock, buf, (int) len ) <= 0)
+                return;
+            len = 0;
+        }
+    }
+    if (len)
+        write_socket( webblk->sock, buf, (int) len );
+}
+
+/* Characters that might be erroneously interpreted as HTML code     */
+#define  AMP_LT    "&lt;"       // (HTML code for '<')
+#define  AMP_GT    "&gt;"       // (HTML code for '>')
+#define  AMP_AMP   "&amp;"      // (HTML code for '&')
+
+static const char* escape_html( char c )
+{
+    return c == '<' ? AMP_LT : c == '>' ? AMP_GT : c == '&' ? AMP_AMP : NULL;
+}
+
+/* For an array of JSON strings, one for each line                   */
+static const char* escape_json( char c )
+{
+    return c == '\\' ? "\\\\" : c == '\n' ? "\",\"" : c == '"' ? "\\\"" : NULL;
+}
+
+/*-------------------------------------------------------------------*/
 /*                         cgibin_syslog                             */
 /*-------------------------------------------------------------------*/
 void cgibin_syslog(WEBBLK *webblk)
@@ -337,33 +386,9 @@ int     msgcount = 22;
         else         wrk_bufptr = logbuf_ptr;
 
 
-        // We need to convert certain characters that might
-        // possibly be erroneously interpreted as HTML code
+        // Some characters might be interpreted as HTML code
 
-#define  AMP_LT    "&lt;"       // (HTML code for '<')
-#define  AMP_GT    "&gt;"       // (HTML code for '>')
-#define  AMP_AMP   "&amp;"      // (HTML code for '&')
-
-        while ( num_bytes-- )
-        {
-            switch ( *wrk_bufptr )
-            {
-            case '<':
-                hwrite( webblk->sock, AMP_LT     , sizeof(AMP_LT) );
-                break;
-            case '>':
-                hwrite( webblk->sock, AMP_GT     , sizeof(AMP_GT) );
-                break;
-            case '&':
-                hwrite( webblk->sock, AMP_AMP    , sizeof(AMP_AMP));
-                break;
-            default:
-                hwrite( webblk->sock, wrk_bufptr , 1              );
-                break;
-            }
-
-            wrk_bufptr++;
-        }
+        send_escaped( webblk, wrk_bufptr, num_bytes, escape_html );
 
         // (free our work buffer if it's really ours)
 
@@ -1651,30 +1676,9 @@ void cgibin_api_v1_syslog(WEBBLK *webblk)
         else         wrk_bufptr = logbuf_ptr;
 
 
-        // We need to escape certain characters that are
-        // not supported in JSON, namely '"', '\n' and '\'"
+        // Some characters are not supported in JSON
 
-        while ( num_bytes-- )
-        {
-            switch ( *wrk_bufptr )
-            {
-            case '\\':
-                hwrite( webblk->sock, "\\\\"    , 2);
-                break;
-            case '\n':
-                //hwrite( webblk->sock, "\\n"    , 2                );
-        hprintf(webblk->sock,"\",\"");
-                break;
-            case '"':
-                hwrite( webblk->sock, "\\\""    , 2  );
-                break;
-            default:
-                hwrite( webblk->sock, wrk_bufptr , 1              );
-                break;
-            }
-
-            wrk_bufptr++;
-        }
+        send_escaped( webblk, wrk_bufptr, num_bytes, escape_json );
 
         // (free our work buffer if it's really ours)
 

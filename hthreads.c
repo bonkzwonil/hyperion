@@ -46,7 +46,6 @@ struct ILOCK                    /* Hercules internal ILOCK structure */
     const char*  il_ob_locat;   /* Location where lock was obtained  */
     TIMEVAL      il_ob_time;    /* Time of day when it was obtained  */
     TID          il_ob_tid;     /* Thread-Id of who obtained it      */
-    HLOCK        il_locklock;   /* Internal ILOCK structure lock     */
     union      {
     HLOCK        il_lock;       /* The actual locking model mutex    */
     HRWLOCK      il_rwlock;     /* The actual locking model rwlock   */
@@ -315,10 +314,6 @@ DLL_EXPORT int  hthread_initialize_lock( LOCK* plk, const char* name,
         if (rc)
             goto fatal;
 
-        rc = hthread_mutex_init( &ilk->il_locklock, &attr );
-        if (rc)
-            goto fatal;
-
         rc = hthread_mutex_init( &ilk->il_lock, &attr );
         if (rc)
             goto fatal;
@@ -351,8 +346,7 @@ DLL_EXPORT int  hthread_initialize_rwlock( RWLOCK* plk, const char* name,
                                                         const char* create_loc )
 {
     int     rc;
-    MATTR   attr1;    /* for internal lock structure lock */
-    RWATTR  attr2;    /* for primary rwlock */
+    RWATTR  attr;     /* for primary rwlock */
     ILOCK*  ilk;
 
     LockLocksList();
@@ -382,35 +376,19 @@ DLL_EXPORT int  hthread_initialize_rwlock( RWLOCK* plk, const char* name,
 
         /* Initialize the requested lock */
 
-        rc = hthread_mutexattr_init( &attr1 );
+        rc = hthread_rwlockattr_init( &attr );
         if (rc)
             goto fatal;
 
-        rc = hthread_rwlockattr_init( &attr2 );
+        rc = hthread_rwlockattr_setpshared( &attr, HTHREAD_RWLOCK_DEFAULT );
         if (rc)
             goto fatal;
 
-        rc = hthread_mutexattr_settype( &attr1, HTHREAD_MUTEX_DEFAULT );
+        rc = hthread_rwlock_init( &ilk->il_rwlock, &attr );
         if (rc)
             goto fatal;
 
-        rc = hthread_rwlockattr_setpshared( &attr2, HTHREAD_RWLOCK_DEFAULT );
-        if (rc)
-            goto fatal;
-
-        rc = hthread_mutex_init( &ilk->il_locklock, &attr1 );
-        if (rc)
-            goto fatal;
-
-        rc = hthread_rwlock_init( &ilk->il_rwlock, &attr2 );
-        if (rc)
-            goto fatal;
-
-        rc = hthread_mutexattr_destroy( &attr1 );
-        if (rc)
-            goto fatal;
-
-        rc = hthread_rwlockattr_destroy( &attr2 );
+        rc = hthread_rwlockattr_destroy( &attr );
         if (rc)
             goto fatal;
 
@@ -419,7 +397,7 @@ DLL_EXPORT int  hthread_initialize_rwlock( RWLOCK* plk, const char* name,
         InsertListHead( &locklist, &ilk->il_link );
         lockcount++;
 
-        PTTRACE( "rwlock init", plk, &attr2, create_loc, PTT_MAGIC );
+        PTTRACE( "rwlock init", plk, &attr, create_loc, PTT_MAGIC );
     }
     UnlockLocksList();
 
@@ -471,28 +449,47 @@ static HTHREAD* hthread_find_HTHREAD( TID tid )
 }
 
 /*-------------------------------------------------------------------*/
-/* Remember that a thread is waiting to obtain a given lock          */
+/* The current thread's own entry in the threads list. It stays put  */
+/* until the thread itself removes it, see hthread_has_exited.       */
+/*-------------------------------------------------------------------*/
+#if defined( _MSVC_ )
+static __declspec( thread ) HTHREAD* own_ht = NULL;
+#else
+static __thread             HTHREAD* own_ht = NULL;
+#endif
+
+/*-------------------------------------------------------------------*/
+/* Remember that this thread is about to WAIT for a lock: needed for */
+/* deadlock detection and the "threads waiting" command. Not called  */
+/* if the lock was free, since obtaining a lock must be cheap.       */
 /*-------------------------------------------------------------------*/
 static void hthread_obtaining_lock( LOCK* plk, const char* loc )
 {
     HTHREAD* ht;
-    if (!(ht = hthread_find_HTHREAD( hthread_self() )))
+    if (!(ht = own_ht) && !(ht = own_ht = hthread_find_HTHREAD( hthread_self() )))
         return;
-    ht->ht_ob_lock = plk;
-    free( ht->ht_ob_where );
-    ht->ht_ob_where = strdup( loc );
+    ht->ht_ob_where = loc;              /* (always a string literal) */
     gettimeofday( &ht->ht_ob_time, NULL );
+    ht->ht_ob_lock = plk;
 }
 
 /*-------------------------------------------------------------------*/
-/* Forget that a thread was waiting for a lock                       */
+/* Remember that this thread is no longer waiting for a lock         */
 /*-------------------------------------------------------------------*/
 static void hthread_lock_obtained()
 {
-    HTHREAD* ht;
-    if (!(ht = hthread_find_HTHREAD( hthread_self() )))
-        return;
-    ht->ht_ob_lock = NULL;
+    if (own_ht)
+        own_ht->ht_ob_lock = NULL;
+}
+
+/*-------------------------------------------------------------------*/
+/* Remember who owns a lock. Only called by the thread that holds it */
+/*-------------------------------------------------------------------*/
+static INLINE void hthread_set_owner( ILOCK* ilk, const TIMEVAL* tv, const char* loc )
+{
+    ilk->il_ob_locat = loc;
+    ilk->il_ob_time  = *tv;
+    ilk->il_ob_tid   = hthread_self();
 }
 
 /*-------------------------------------------------------------------*/
@@ -505,13 +502,14 @@ DLL_EXPORT int  hthread_obtain_lock( LOCK* plk, const char* obtain_loc )
     ILOCK* ilk;
     TIMEVAL tv;
     ilk = (ILOCK*) plk->ilk;
-    hthread_obtaining_lock( plk, obtain_loc );
     PTTRACE( "lock before", plk, NULL, obtain_loc, PTT_MAGIC );
     rc = hthread_mutex_trylock( &ilk->il_lock );
     if (EBUSY == rc)
     {
+        hthread_obtaining_lock( plk, obtain_loc );
         waitdur = host_tod();
         rc = hthread_mutex_lock( &ilk->il_lock );
+        hthread_lock_obtained();
         gettimeofday( &tv, NULL );
         waitdur = host_tod() - waitdur;
     }
@@ -521,18 +519,11 @@ DLL_EXPORT int  hthread_obtain_lock( LOCK* plk, const char* obtain_loc )
         waitdur = 0;
     }
     PTTRACE2( "lock after", plk, (void*) waitdur, obtain_loc, rc, &tv );
-    hthread_lock_obtained();
     if (rc)
         loglock( ilk, rc, "obtain_lock", obtain_loc );
     if (!rc || EOWNERDEAD == rc)
     {
-        hthread_mutex_lock( &ilk->il_locklock );
-        {
-            ilk->il_ob_locat = obtain_loc;
-            ilk->il_ob_tid = hthread_self();
-            memcpy( &ilk->il_ob_time, &tv, sizeof( TIMEVAL ));
-        }
-        hthread_mutex_unlock( &ilk->il_locklock );
+        hthread_set_owner( ilk, &tv, obtain_loc );
     }
     return rc;
 }
@@ -545,16 +536,18 @@ DLL_EXPORT int  hthread_release_lock( LOCK* plk, const char* release_loc )
     int rc;
     ILOCK* ilk;
     ilk = (ILOCK*) plk->ilk;
-    rc = hthread_mutex_unlock( &ilk->il_lock );
-    PTTRACE( "unlock", plk, NULL, release_loc, rc );
-    if (rc)
-        loglock( ilk, rc, "release_lock", release_loc );
-    hthread_mutex_lock( &ilk->il_locklock );
+
+    /* Must be done while we still hold the lock, otherwise we might
+       wipe out the next owner. Not ours? Leave it for loglock.      */
+    if (hthread_equal_threads( ilk->il_ob_tid, hthread_self() ))
     {
         ilk->il_ob_locat = "null:0";
         ilk->il_ob_tid = 0;
     }
-    hthread_mutex_unlock( &ilk->il_locklock );
+    rc = hthread_mutex_unlock( &ilk->il_lock );
+    PTTRACE( "unlock", plk, NULL, release_loc, rc );
+    if (rc)
+        loglock( ilk, rc, "release_lock", release_loc );
     return rc;
 }
 
@@ -566,16 +559,17 @@ DLL_EXPORT int  hthread_release_rwlock( RWLOCK* plk, const char* release_loc )
     int rc;
     ILOCK* ilk;
     ilk = (ILOCK*) plk->ilk;
-    rc = hthread_rwlock_unlock( &ilk->il_rwlock );
-    PTTRACE( "rwunlock", plk, NULL, release_loc, rc );
-    if (rc)
-        loglock( ilk, rc, "release_rwlock", release_loc );
-    hthread_mutex_lock( &ilk->il_locklock );
+
+    /* Only a writer is an owner. See hthread_release_lock.          */
+    if (hthread_equal_threads( ilk->il_ob_tid, hthread_self() ))
     {
         ilk->il_ob_locat = "null:0";
         ilk->il_ob_tid = 0;
     }
-    hthread_mutex_unlock( &ilk->il_locklock );
+    rc = hthread_rwlock_unlock( &ilk->il_rwlock );
+    PTTRACE( "rwunlock", plk, NULL, release_loc, rc );
+    if (rc)
+        loglock( ilk, rc, "release_rwlock", release_loc );
     return rc;
 }
 
@@ -584,23 +578,17 @@ DLL_EXPORT int  hthread_release_rwlock( RWLOCK* plk, const char* release_loc )
 /*-------------------------------------------------------------------*/
 DLL_EXPORT int  hthread_destroy_lock( LOCK* plk, const char* destroy_loc )
 {
-    int rc1, rc2 = 0;
+    int rc;
     ILOCK* ilk = (ILOCK*) plk->ilk;
 
     if (!ilk)
         return EINVAL;
 
-    /* Destroy the Internal ILOCK structure lock */
-    if ((rc1 = hthread_mutex_destroy( &ilk->il_locklock )) == 0)
-    {
-        /* Now destroy the actual locking model HLOCK lock */
-        if ((rc2 = hthread_mutex_destroy( &ilk->il_lock )) != 0)
-            loglock( ilk, rc2, "destroy_lock", destroy_loc );
-    }
-    else
-        loglock( ilk, rc1, "destroy_lock", destroy_loc );
+    /* Destroy the actual locking model HLOCK lock */
+    if ((rc = hthread_mutex_destroy( &ilk->il_lock )) != 0)
+        loglock( ilk, rc, "destroy_lock", destroy_loc );
 
-    if (rc1 == 0 && rc2 == 0)
+    if (rc == 0)
     {
         LockLocksList();
         {
@@ -614,7 +602,7 @@ DLL_EXPORT int  hthread_destroy_lock( LOCK* plk, const char* destroy_loc )
         plk->ilk = NULL;
     }
 
-    return (rc1 ? rc1 : (rc2 ? rc2 : 0));
+    return rc;
 }
 
 /*-------------------------------------------------------------------*/
@@ -622,23 +610,17 @@ DLL_EXPORT int  hthread_destroy_lock( LOCK* plk, const char* destroy_loc )
 /*-------------------------------------------------------------------*/
 DLL_EXPORT int  hthread_destroy_rwlock( RWLOCK* plk, const char* destroy_loc )
 {
-    int rc1, rc2 = 0;
+    int rc;
     ILOCK* ilk = (ILOCK*) plk->ilk;
 
     if (!ilk)
         return EINVAL;
 
-    /* Destroy the Internal ILOCK structure HLOCK */
-    if ((rc1 = hthread_mutex_destroy( &ilk->il_locklock )) == 0)
-    {
-        /* Now destroy the actual locking model HRWLOCK rwlock */
-        if ((rc2 = hthread_rwlock_destroy( &ilk->il_rwlock )) != 0)
-            loglock( ilk, rc2, "destroy_rwlock", destroy_loc );
-    }
-    else
-        loglock( ilk, rc1, "destroy_rwlock", destroy_loc );
+    /* Destroy the actual locking model HRWLOCK rwlock */
+    if ((rc = hthread_rwlock_destroy( &ilk->il_rwlock )) != 0)
+        loglock( ilk, rc, "destroy_rwlock", destroy_loc );
 
-    if (rc1 == 0 && rc2 == 0)
+    if (rc == 0)
     {
         LockLocksList();
         {
@@ -652,7 +634,7 @@ DLL_EXPORT int  hthread_destroy_rwlock( RWLOCK* plk, const char* destroy_loc )
         plk->ilk = NULL;
     }
 
-    return (rc1 ? rc1 : (rc2 ? rc2 : 0));
+    return rc;
 }
 
 /*-------------------------------------------------------------------*/
@@ -672,13 +654,7 @@ DLL_EXPORT int  hthread_try_obtain_lock( LOCK* plk, const char* obtain_loc )
         loglock( ilk, rc, "try_obtain_lock", obtain_loc );
     if (!rc || EOWNERDEAD == rc)
     {
-        hthread_mutex_lock( &ilk->il_locklock );
-        {
-            ilk->il_ob_locat = obtain_loc;
-            ilk->il_ob_tid = hthread_self();
-            memcpy( &ilk->il_ob_time, &tv, sizeof( TIMEVAL ));
-        }
-        hthread_mutex_unlock( &ilk->il_locklock );
+        hthread_set_owner( ilk, &tv, obtain_loc );
     }
     return rc;
 }
@@ -728,19 +704,19 @@ DLL_EXPORT int  hthread_obtain_rdlock( RWLOCK* plk, const char* obtain_loc )
     U64 waitdur;
     ILOCK* ilk;
     ilk = (ILOCK*) plk->ilk;
-    hthread_obtaining_lock( (LOCK*) plk, obtain_loc );
     PTTRACE( "rdlock before", plk, NULL, obtain_loc, PTT_MAGIC );
     rc = hthread_rwlock_tryrdlock( &ilk->il_rwlock );
     if (EBUSY == rc)
     {
+        hthread_obtaining_lock( (LOCK*) plk, obtain_loc );
         waitdur = host_tod();
         rc = hthread_rwlock_rdlock( &ilk->il_rwlock );
+        hthread_lock_obtained();
         waitdur = host_tod() - waitdur;
     }
     else
         waitdur = 0;
     PTTRACE( "rdlock after", plk, (void*) waitdur, obtain_loc, rc );
-    hthread_lock_obtained();
     if (rc)
         loglock( ilk, rc, "obtain_rdloc", obtain_loc );
     return rc;
@@ -756,13 +732,14 @@ DLL_EXPORT int  hthread_obtain_wrlock( RWLOCK* plk, const char* obtain_loc )
     ILOCK* ilk;
     TIMEVAL tv;
     ilk = (ILOCK*) plk->ilk;
-    hthread_obtaining_lock( (LOCK*) plk, obtain_loc );
     PTTRACE( "wrlock before", plk, NULL, obtain_loc, PTT_MAGIC );
     rc = hthread_rwlock_trywrlock( &ilk->il_rwlock );
     if (EBUSY == rc)
     {
+        hthread_obtaining_lock( (LOCK*) plk, obtain_loc );
         waitdur = host_tod();
         rc = hthread_rwlock_wrlock( &ilk->il_rwlock );
+        hthread_lock_obtained();
         gettimeofday( &tv, NULL );
         waitdur = host_tod() - waitdur;
     }
@@ -772,18 +749,11 @@ DLL_EXPORT int  hthread_obtain_wrlock( RWLOCK* plk, const char* obtain_loc )
         waitdur = 0;
     }
     PTTRACE2( "wrlock after", plk, (void*) waitdur, obtain_loc, rc, &tv );
-    hthread_lock_obtained();
     if (rc)
         loglock( ilk, rc, "obtain_wrlock", obtain_loc );
     if (!rc || EOWNERDEAD == rc)
     {
-        hthread_mutex_lock( &ilk->il_locklock );
-        {
-            ilk->il_ob_locat = obtain_loc;
-            ilk->il_ob_tid = hthread_self();
-            memcpy( &ilk->il_ob_time, &tv, sizeof( TIMEVAL ));
-        }
-        hthread_mutex_unlock( &ilk->il_locklock );
+        hthread_set_owner( ilk, &tv, obtain_loc );
     }
     return rc;
 }
@@ -821,13 +791,7 @@ DLL_EXPORT int  hthread_try_obtain_wrlock( RWLOCK* plk, const char* obtain_loc )
         loglock( ilk, rc, "try_obtain_wrlock", obtain_loc );
     if (!rc)
     {
-        hthread_mutex_lock( &ilk->il_locklock );
-        {
-            ilk->il_ob_locat = obtain_loc;
-            ilk->il_ob_tid = hthread_self();
-            memcpy( &ilk->il_ob_time, &tv, sizeof( TIMEVAL ));
-        }
-        hthread_mutex_unlock( &ilk->il_locklock );
+        hthread_set_owner( ilk, &tv, obtain_loc );
     }
     return rc;
 }
@@ -1033,7 +997,8 @@ static void hthread_has_exited( TID tid, const char* exit_loc )
             RemoveListEntry( &ht->ht_link );
             threadcount--;
             free( ht->ht_name );
-            free( ht->ht_ob_where );
+            if (own_ht == ht)
+                own_ht = NULL;
             free_aligned( ht );
         }
     }
