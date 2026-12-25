@@ -2334,7 +2334,109 @@ int     i;
     }
     return(0);
 
-} /* end function div_lf */
+} 
+#if !defined( HFP_LONG_FAST )
+#define HFP_LONG_FAST
+/* HFP long on the raw register word; rare cases go to the code above */
+/* slow path = today's code; mul_lf_slow / div_lf_slow alike, without the cc line */
+__attribute__((noinline,cold)) static int add_lf_slow( U64 *fpr, U64 b, REGS *regs )
+{
+LONG_FLOAT fl, add_fl; int pgm_check;
+    get_lf(&fl, fpr); get_lf(&add_fl, &b);
+    pgm_check = add_lf(&fl, &add_fl, NORMAL, SIGEX, regs);
+    regs->psw.cc = fl.long_fract ? (fl.sign ? 1 : 2) : 0;
+    store_lf(&fl, fpr);
+    return pgm_check;
+}
+
+__attribute__((noinline,cold)) static int mul_lf_slow( U64 *fpr, U64 b, REGS *regs )
+{
+LONG_FLOAT fl, mul_fl; int pgm_check;
+    get_lf(&fl, fpr); get_lf(&mul_fl, &b);
+    pgm_check = mul_lf(&fl, &mul_fl, OVUNF, regs);
+    store_lf(&fl, fpr);
+    return pgm_check;
+}
+__attribute__((noinline,cold)) static int div_lf_slow( U64 *fpr, U64 b, REGS *regs )
+{
+LONG_FLOAT fl, div_fl; int pgm_check;
+    get_lf(&fl, fpr); get_lf(&div_fl, &b);
+    pgm_check = div_lf(&fl, &div_fl, regs);
+    store_lf(&fl, fpr);
+    return pgm_check;
+}
+
+#define FM   0x00FFFFFFFFFFFFFFULL
+#define FMG  0x0FFFFFFFFFFFFFF0ULL        /* fraction + guard digit */
+
+/* AD ADR SD SDR (SD/SDR: caller passes b ^ 0x8000000000000000) */
+static inline int add_lf_fast( U64 *fpr, U64 b, REGS *regs )
+{
+U64 a = *fpr, x, y, hi, lo, d, f, g, neg; int z; S64 e;
+
+    x  = (a << 1) | (a >> 63);            /* expo | fract | sign       */
+    y  = (b << 1) | (b >> 63);
+    hi = x > y ? x : y;                   /* larger expo; if equal,    */
+    lo = x > y ? y : x;                   /*   larger fraction         */
+    d  = (hi >> 57) - (lo >> 57);
+    d  = d > 15 ? 15 : d;                 /* 60 bit >> 60 == 0         */
+    f  = (hi << 3) & FMG;
+    g  = ((lo << 3) & FMG) >> (4 * d);    /* aligned, cut after guard  */
+    neg = -((hi ^ lo) & 1);
+    f += (g ^ neg) - neg;                 /* f + g  or  f - g          */
+    if (unlikely((S64)f <= 0))            /* 0, or unnormalized hi     */
+        return add_lf_slow( fpr, b, regs );
+    z  = __builtin_clzll( f );            /* 0-3 = carry, 4-7 = normal */
+    e  = (S64)(hi >> 57) + 1 - (z >> 2);
+    if (unlikely((U64)e > 127))           /* overflow or underflow     */
+        return add_lf_slow( fpr, b, regs );
+    *fpr = (hi << 63) | ((U64)e << 56) | ((f << (z & ~3)) >> 8);
+    regs->psw.cc = 2 - (hi & 1);
+    return 0;
+}
+
+/* MD MDR */
+static inline int mul_lf_fast( U64 *fpr, U64 b, REGS *regs )
+{
+U64 a = *fpr, fa = a & FM, fb = b & FM, hi, lo, nz; S64 e; unsigned __int128 p;
+
+    if (unlikely((fa >> 52) == 0 || (fb >> 52) == 0))  /* 0 or unnormalized */
+        return mul_lf_slow( fpr, b, regs );
+    p  = (unsigned __int128)(fa << 8) * fb;
+    hi = (U64)(p >> 64);  lo = (U64)p;    /* hi = product >> 56        */
+    nz = (hi >> 52) == 0;                 /* 1: one leading zero digit */
+    hi = (hi << (4 * nz)) | ((lo >> 60) & -nz);
+    e  = (S64)((a >> 56) & 0x7F) + (S64)((b >> 56) & 0x7F) - 64 - (S64)nz;
+    if (unlikely((U64)e > 127))
+        return mul_lf_slow( fpr, b, regs );
+    *fpr = ((a ^ b) & 0x8000000000000000ULL) | ((U64)e << 56) | hi;
+    return 0;
+}
+
+/* DD DDR */
+static inline int div_lf_fast( U64 *fpr, U64 b, REGS *regs )
+{
+U64 a = *fpr, fa = a & FM, fb = b & FM, q, rem, nhi, nlo; S64 e; int ge;
+
+    if (unlikely((fa >> 52) == 0 || (fb >> 52) == 0))
+        return div_lf_slow( fpr, b, regs );
+    ge  = fa >= fb;
+    nhi = fa >> (ge ? 12 : 8);            /* fa * 16**13 or 16**14     */
+    nlo = fa << (ge ? 52 : 56);
+    e   = (S64)((a >> 56) & 0x7F) - (S64)((b >> 56) & 0x7F) + 64 + ge;
+    if (unlikely((U64)e > 127))
+        return div_lf_slow( fpr, b, regs );
+#if defined(__x86_64__)
+    __asm__( "divq %4" : "=a"(q), "=d"(rem) : "0"(nlo), "1"(nhi), "rm"(fb) : "cc" );
+#else
+    q = (U64)((((unsigned __int128)nhi << 64) | nlo) / fb);
+#endif
+    *fpr = ((a ^ b) & 0x8000000000000000ULL) | ((U64)e << 56) | q;
+    return 0;
+}
+#endif
+
+/* end function div_lf */
 
 
 /*-------------------------------------------------------------------*/
@@ -3476,8 +3578,6 @@ LONG_FLOAT cmp_fl;
 DEF_INST(add_float_long_reg)
 {
 int     r1, r2;                         /* Values of R fields        */
-LONG_FLOAT fl;
-LONG_FLOAT add_fl;
 int     pgm_check;
 
     RR(inst, regs, r1, r2);
@@ -3485,28 +3585,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG2_CHECK(r1, r2, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    get_lf(&add_fl, &regs->FPR_L(r2));
-
-    /* Add long with normalization */
-    pgm_check = add_lf(&fl, &add_fl, NORMAL, SIGEX, regs);
-
-    /* Set condition code */
-    if (fl.long_fract) {
-        regs->psw.cc = fl.sign ? 1 : 2;
-    } else {
-        regs->psw.cc = 0;
-    }
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = add_lf_fast( &regs->FPR_L(r1), regs->FPR_L(r2), regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
-
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 } /* end DEF_INST(add_float_long_reg) */
 
 
@@ -3516,8 +3599,6 @@ int     pgm_check;
 DEF_INST(subtract_float_long_reg)
 {
 int     r1, r2;                         /* Values of R fields        */
-LONG_FLOAT fl;
-LONG_FLOAT sub_fl;
 int     pgm_check;
 
     RR(inst, regs, r1, r2);
@@ -3525,31 +3606,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG2_CHECK(r1, r2, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    get_lf(&sub_fl, &regs->FPR_L(r2));
-
-    /* Invert the sign of 2nd operand */
-    sub_fl.sign = ! (sub_fl.sign);
-
-    /* Add long with normalization */
-    pgm_check = add_lf(&fl, &sub_fl, NORMAL, SIGEX, regs);
-
-    /* Set condition code */
-    if (fl.long_fract) {
-        regs->psw.cc = fl.sign ? 1 : 2;
-    } else {
-        regs->psw.cc = 0;
-    }
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = add_lf_fast( &regs->FPR_L(r1), (regs->FPR_L(r2)) ^ 0x8000000000000000ULL, regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
-
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 } /* end DEF_INST(subtract_float_long_reg) */
 
 
@@ -3559,8 +3620,6 @@ int     pgm_check;
 DEF_INST(multiply_float_long_reg)
 {
 int     r1, r2;                         /* Values of R fields        */
-LONG_FLOAT fl;
-LONG_FLOAT mul_fl;
 int     pgm_check;
 
     RR(inst, regs, r1, r2);
@@ -3568,21 +3627,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG2_CHECK(r1, r2, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    get_lf(&mul_fl, &regs->FPR_L(r2));
-
-    /* multiply long */
-    pgm_check = mul_lf(&fl, &mul_fl, OVUNF, regs);
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = mul_lf_fast( &regs->FPR_L(r1), regs->FPR_L(r2), regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
-
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 } /* end DEF_INST(multiply_float_long_reg) */
 
 
@@ -3592,8 +3641,6 @@ int     pgm_check;
 DEF_INST(divide_float_long_reg)
 {
 int     r1, r2;                         /* Values of R fields        */
-LONG_FLOAT fl;
-LONG_FLOAT div_fl;
 int     pgm_check;
 
     RR(inst, regs, r1, r2);
@@ -3601,20 +3648,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG2_CHECK(r1, r2, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    get_lf(&div_fl, &regs->FPR_L(r2));
-
-    /* divide long */
-    pgm_check = div_lf(&fl, &div_fl, regs);
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = div_lf_fast( &regs->FPR_L(r1), regs->FPR_L(r2), regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 }
 
 
@@ -4338,8 +4376,6 @@ int     r1;                             /* Value of R field          */
 int     x2;                             /* Index register            */
 int     b2;                             /* Base of effective addr    */
 VADR    effective_addr2;                /* Effective address         */
-LONG_FLOAT fl;
-LONG_FLOAT add_fl;
 int     pgm_check;
 
     RX(inst, regs, r1, x2, b2, effective_addr2);
@@ -4348,28 +4384,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG_CHECK(r1, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    vfetch_lf(&add_fl, effective_addr2, b2, regs );
-
-    /* Add long with normalization */
-    pgm_check = add_lf(&fl, &add_fl, NORMAL, SIGEX, regs);
-
-    /* Set condition code */
-    if (fl.long_fract) {
-        regs->psw.cc = fl.sign ? 1 : 2;
-    } else {
-        regs->psw.cc = 0;
-    }
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = add_lf_fast( &regs->FPR_L(r1), ARCH_DEP(vfetch8)( effective_addr2, b2, regs ), regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
-
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 } /* end DEF_INST(add_float_long) */
 
 
@@ -4382,8 +4401,6 @@ int     r1;                             /* Value of R field          */
 int     x2;                             /* Index register            */
 int     b2;                             /* Base of effective addr    */
 VADR    effective_addr2;                /* Effective address         */
-LONG_FLOAT fl;
-LONG_FLOAT sub_fl;
 int     pgm_check;
 
     RX(inst, regs, r1, x2, b2, effective_addr2);
@@ -4392,31 +4409,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG_CHECK(r1, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    vfetch_lf(&sub_fl, effective_addr2, b2, regs );
-
-    /* Invert the sign of 2nd operand */
-    sub_fl.sign = ! (sub_fl.sign);
-
-    /* Add long with normalization */
-    pgm_check = add_lf(&fl, &sub_fl, NORMAL, SIGEX, regs);
-
-    /* Set condition code */
-    if (fl.long_fract) {
-        regs->psw.cc = fl.sign ? 1 : 2;
-    } else {
-        regs->psw.cc = 0;
-    }
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = add_lf_fast( &regs->FPR_L(r1), (ARCH_DEP(vfetch8)( effective_addr2, b2, regs )) ^ 0x8000000000000000ULL, regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
-
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 } /* end DEF_INST(subtract_float_long) */
 
 
@@ -4429,8 +4426,6 @@ int     r1;                             /* Value of R field          */
 int     x2;                             /* Index register            */
 int     b2;                             /* Base of effective addr    */
 VADR    effective_addr2;                /* Effective address         */
-LONG_FLOAT fl;
-LONG_FLOAT mul_fl;
 int     pgm_check;
 
     RX(inst, regs, r1, x2, b2, effective_addr2);
@@ -4439,21 +4434,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG_CHECK(r1, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    vfetch_lf(&mul_fl, effective_addr2, b2, regs );
-
-    /* multiply long */
-    pgm_check = mul_lf(&fl, &mul_fl, OVUNF, regs);
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = mul_lf_fast( &regs->FPR_L(r1), ARCH_DEP(vfetch8)( effective_addr2, b2, regs ), regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
-
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 } /* end DEF_INST(multiply_float_long) */
 
 
@@ -4466,8 +4451,6 @@ int     r1;                             /* Value of R field          */
 int     x2;                             /* Index register            */
 int     b2;                             /* Base of effective addr    */
 VADR    effective_addr2;                /* Effective address         */
-LONG_FLOAT fl;
-LONG_FLOAT div_fl;
 int     pgm_check;
 
     RX(inst, regs, r1, x2, b2, effective_addr2);
@@ -4476,20 +4459,11 @@ int     pgm_check;
     TXF_FLOAT_INSTR_CHECK( regs );
     HFPREG_CHECK(r1, regs);
 
-    /* Get the operands */
-    get_lf(&fl, &regs->FPR_L(r1));
-    vfetch_lf(&div_fl, effective_addr2, b2, regs );
-
-    /* divide long */
-    pgm_check = div_lf(&fl, &div_fl, regs);
-
-    /* Back to register */
-    store_lf(&fl, &regs->FPR_L(r1));
+    pgm_check = div_lf_fast( &regs->FPR_L(r1), ARCH_DEP(vfetch8)( effective_addr2, b2, regs ), regs );
 
     /* Program check ? */
-    if (pgm_check) {
-        ARCH_DEP(program_interrupt) (regs, pgm_check);
-    }
+    if (unlikely( pgm_check ))
+        ARCH_DEP(program_interrupt)( regs, pgm_check );
 }
 
 

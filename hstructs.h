@@ -292,11 +292,15 @@ struct REGS {                           /* Processor registers       */
         U64     rcputime;               /* Real CPU time used (us)   */
         U64     bcputime;               /* Base (reset) CPU time (us)*/
         U64     prevcount;              /* Previous instruction count*/
-        U32     instcount;              /* Instruction counter       */
+        U32     instcount;              /* Instr. counter, wraps; only
+                                           its own CPU writes it     */
         U32     mipsrate;               /* Instructions per second   */
         U32     siocount;               /* SIO/SSCH counter          */
         U32     siosrate;               /* IOs per second            */
         U64     siototal;               /* Total SIO/SSCH count      */
+        U32     seencount;              /* instcount already added to
+                                           prevcount (by timer.c)    */
+        U32     notedcount;             /* Not yet in sysblk.instcount*/
 
         int     cpupct;                 /* Percent CPU busy          */
         U64     waittod;                /* Time of day last wait     */

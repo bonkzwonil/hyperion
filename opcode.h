@@ -1835,10 +1835,10 @@ do {                                                                  \
     /* Program check if r1 is not 0, 2, 4, or 6 */
     #define HFPREG_CHECK(_r, _regs)                                                 \
                                                                                     \
-        if (0                                                                       \
+        if (((_r) & 9) && (0                                                                       \
             || !((_regs)->CR(0) & CR0_AFP)                                          \
             || (SIE_MODE((_regs)) && !(HOST(_regs)->CR(0) & CR0_AFP))               \
-        )                                                                           \
+        ))                                                                         \
         {                                                                           \
             if (1                                                                   \
                 && ARCH_370_IDX == sysblk.arch_mode                                 \
@@ -1861,10 +1861,10 @@ do {                                                                  \
     /* Program check if r1 and r2 are not 0, 2, 4, or 6 */
     #define HFPREG2_CHECK(_r1, _r2, _regs)                                          \
                                                                                     \
-        if (0                                                                       \
+        if ((((_r1) | (_r2)) & 9) && (0                                                                       \
             || !((_regs)->CR(0) & CR0_AFP)                                          \
             || (SIE_MODE((_regs)) && !(HOST(_regs)->CR(0) & CR0_AFP))               \
-        )                                                                           \
+        ))                                                                         \
         {                                                                           \
             if (1                                                                   \
                 && ARCH_370_IDX == sysblk.arch_mode                                 \

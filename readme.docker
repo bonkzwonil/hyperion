@@ -34,6 +34,7 @@ prime sieve in assembler and one in FORTRAN H). Compared with
 --enable-optimization=yes and Ubuntu's default hardening flags this saves about
 9% of the CPU time on these programs. Changing only the flags (-O2, -O3, LTO,
 -fno-gcse, no hardening) stayed within 3%.
+Changes to the source code are described in TWEAKING.md.
 
   * The profile only fits gcc 13 (ubuntu:24.04). For another compiler, record a
     new one or build without it:  docker build --build-arg PGO_FLAGS= ...

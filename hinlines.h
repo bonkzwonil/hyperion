@@ -444,6 +444,19 @@ static inline void atomic_update64( volatile S64* p, S64 count )
 #define UPDATE_SYSBLK_INSTCOUNT( _count ) \
         atomic_update64( &sysblk.instcount, (_count) )
 
+/* A locked add per instruction is expensive. Single instructions are
+   therefore only noted in their own REGS (no other CPU writes there)
+   and booked together with the next batch of the instruction loop.  */
+
+#define NOTE_SYSBLK_INSTCOUNT( _regs, _count ) \
+        ((_regs)->notedcount += (_count))
+
+#define BOOK_SYSBLK_INSTCOUNT( _regs, _count )                        \
+do {                                                                  \
+        UPDATE_SYSBLK_INSTCOUNT( (_count) + (_regs)->notedcount );    \
+        (_regs)->notedcount = 0;                                      \
+} while (0)
+
 /*-------------------------------------------------------------------*/
 /* Stop ALL CPUs                                      (INTLOCK held) */
 /*-------------------------------------------------------------------*/

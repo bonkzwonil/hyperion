@@ -2043,7 +2043,7 @@ int     aswitch;
            properly updated. Thus, we need to update it here instead.
        */
         regs->instcount   +=     (i * 2);
-        UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
+        BOOK_SYSBLK_INSTCOUNT( regs, (i * 2) );
 
         /* Perform automatic instruction tracing if it's enabled */
         DO_AUTOMATIC_TRACING();
@@ -2095,7 +2095,7 @@ enter_fastest_no_txf_loop:
     PROCESS_TRACE( regs, ip, enter_fastest_no_txf_loop );
     EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
+    NOTE_SYSBLK_INSTCOUNT( regs, 1 );
 
     for (i=0; i < MAX_CPU_LOOPS/2; i++)
     {
@@ -2103,7 +2103,7 @@ enter_fastest_no_txf_loop:
         UNROLLED_EXECUTE( current_opcode_table, regs );
     }
     regs->instcount   +=     (i * 2);
-    UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
+    BOOK_SYSBLK_INSTCOUNT( regs, (i * 2) );
 
     /* Perform automatic instruction tracing if it's enabled */
     DO_AUTOMATIC_TRACING();
@@ -2125,7 +2125,7 @@ enter_txf_faster_loop:
     PROCESS_TRACE( regs, ip, enter_txf_faster_loop );
     EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
+    NOTE_SYSBLK_INSTCOUNT( regs, 1 );
 
     for (i=0; i < MAX_CPU_LOOPS/2; i++)
     {
@@ -2140,7 +2140,7 @@ enter_txf_faster_loop:
         UNROLLED_EXECUTE( current_opcode_table, regs );
     }
     regs->instcount   +=     (i * 2);
-    UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
+    BOOK_SYSBLK_INSTCOUNT( regs, (i * 2) );
 
     /* Perform automatic instruction tracing if it's enabled */
     DO_AUTOMATIC_TRACING();
@@ -2159,7 +2159,7 @@ enter_txf_slower_loop:
     PROCESS_TRACE( regs, ip, enter_txf_slower_loop );
     TXF_EXECUTE_INSTRUCTION( current_opcode_table, ip, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
+    NOTE_SYSBLK_INSTCOUNT( regs, 1 );
 
     for (i=0; i < MAX_CPU_LOOPS/2; i++)
     {
@@ -2174,7 +2174,7 @@ enter_txf_slower_loop:
         TXF_UNROLLED_EXECUTE( current_opcode_table, regs );
     }
     regs->instcount   +=     (i * 2);
-    UPDATE_SYSBLK_INSTCOUNT( (i * 2) );
+    BOOK_SYSBLK_INSTCOUNT( regs, (i * 2) );
 
     /* Perform automatic instruction tracing if it's enabled */
     DO_AUTOMATIC_TRACING();

@@ -49,6 +49,7 @@ static INLINE void cpu_reset_instcount_and_cputime( REGS* regs )
     /* Reset instruction counts, I/O counts and real CPU time */
     regs->prevcount = 0;
     regs->instcount = 0;
+    regs->seencount = 0;
     regs->mipsrate  = 0;
     regs->siocount  = 0;
     regs->siosrate  = 0;

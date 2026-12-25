@@ -47,6 +47,15 @@
 /* macros to support e.g., RS_NOOPS is not productive, so:           */
 DISABLE_GCC_UNUSED_SET_WARNING
 
+/* NI, OI, XI are interlocked only with facility 52; without it (S/370)
+   a plain read-modify-write is what the architecture asks for       */
+#undef  SI_OP
+#if defined( FEATURE_052_INTERLOCKED_ACCESS_FACILITY_2 )
+  #define SI_OP( _p, _i, _op, _Op, _o )   H_ATOMIC_OP( _p, _i, _op, _Op, _o )
+#else
+  #define SI_OP( _p, _i, _op, _Op, _o )   (*(_p) = (BYTE)(*(_p) _o (_i)))
+#endif
+
 /*-------------------------------------------------------------------*/
 /* 1A   AR    - Add Register                                    [RR] */
 /*-------------------------------------------------------------------*/
@@ -281,7 +290,7 @@ BYTE   *dest;                           /* Pointer to target byte    */
     OBTAIN_MAINLOCK( regs );
     {
         /* AND byte with immediate operand, setting condition code */
-        regs->psw.cc = (H_ATOMIC_OP( dest, i2, and, And, & ) != 0);
+        regs->psw.cc = (SI_OP( dest, i2, and, And, & ) != 0);
     }
     RELEASE_MAINLOCK( regs );
 
@@ -5534,7 +5543,7 @@ BYTE   *dest;                           /* Pointer to target byte    */
     OBTAIN_MAINLOCK( regs );
     {
         /* XOR byte with immediate operand, setting condition code */
-        regs->psw.cc = (H_ATOMIC_OP( dest, i2, xor, Xor, ^ ) != 0);
+        regs->psw.cc = (SI_OP( dest, i2, xor, Xor, ^ ) != 0);
     }
     RELEASE_MAINLOCK( regs );
 
@@ -5728,6 +5737,7 @@ int     r1;                             /* Value of R field          */
 int     x2;                             /* Index register            */
 int     b2;                             /* Base of effective addr    */
 BYTE   *ip;                             /* -> executed instruction   */
+U16     opcode;                         /* first two bytes of it     */
 
     RX(inst, regs, r1, x2, b2, regs->ET);
 
@@ -5743,15 +5753,20 @@ BYTE   *ip;                             /* -> executed instruction   */
 
     /* Fetch target instruction from operand address */
     ip = INSTRUCTION_FETCH(regs, 1);
-    if (ip != regs->exinst)
-        memcpy (regs->exinst, ip, 8);
-
-    /* Or 2nd byte of instruction with low-order byte of R1 */
-    regs->exinst[1] |= r1 ? regs->GR_LHLCL(r1) : 0;
+    /* Or 2nd byte of instruction with low-order byte of R1. Done in a
+       host register and stored once: a byte store followed by a wider
+       load of the same bytes would stall store forwarding. */
+    {
+        U64 dw = fetch_dw( ip );
+        if (r1)
+            dw |= (U64) regs->GR_LHLCL(r1) << 48;
+        store_dw( regs->exinst, dw );
+        opcode = (U16)(dw >> 48);
+    }
 
     /* Program check if recursive execute */
     if (0
-        || regs->exinst[0] == 0x44
+        || (opcode >> 8) == 0x44
 #if defined( FEATURE_035_EXECUTE_EXTN_FACILITY )
         || (1
             && FACILITY_ENABLED( 035_EXECUTE_EXTN, regs )
@@ -5775,11 +5790,14 @@ BYTE   *ip;                             /* -> executed instruction   */
      */
     regs->execflag = 1;
     regs->exrl = 0;
-    regs->ip -= ILC(regs->exinst[0]);
+    regs->ip -= ILC(opcode >> 8);
 
-    EXECUTE_INSTRUCTION(regs->ARCH_DEP(runtime_opcode_xxxx), regs->exinst, regs);
+    FOOTPRINT( regs->exinst, regs );
+    BEG_COUNT_INSTR( regs->exinst, regs );
+    regs->ARCH_DEP(runtime_opcode_xxxx)[ opcode ]( regs->exinst, regs );
+    END_COUNT_INSTR( regs->exinst, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
+    NOTE_SYSBLK_INSTCOUNT( regs, 1 );
 
     /* Leave execflag on if pending PER so ILC will reflect EX */
     if (!OPEN_IC_PER(regs))
@@ -5883,7 +5901,7 @@ DEF_INST(execute_relative_long)
 
     EXECUTE_INSTRUCTION( regs->ARCH_DEP( runtime_opcode_xxxx ), regs->exinst, regs );
     regs->instcount++;
-    UPDATE_SYSBLK_INSTCOUNT( 1 );
+    NOTE_SYSBLK_INSTCOUNT( regs, 1 );
 
     /* Leave execflag on if pending PER so ILC will reflect EXRL */
     if (!OPEN_IC_PER( regs ))

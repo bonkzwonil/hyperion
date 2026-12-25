@@ -48,6 +48,15 @@
 /* macros to support e.g., RS_NOOPS is not productive, so:           */
 DISABLE_GCC_UNUSED_SET_WARNING
 
+/* NI, OI, XI are interlocked only with facility 52; without it (S/370)
+   a plain read-modify-write is what the architecture asks for       */
+#undef  SI_OP
+#if defined( FEATURE_052_INTERLOCKED_ACCESS_FACILITY_2 )
+  #define SI_OP( _p, _i, _op, _Op, _o )   H_ATOMIC_OP( _p, _i, _op, _Op, _o )
+#else
+  #define SI_OP( _p, _i, _op, _Op, _o )   (*(_p) = (BYTE)(*(_p) _o (_i)))
+#endif
+
 /*-------------------------------------------------------------------*/
 /* 16   OR    - Or Register                                     [RR] */
 /*-------------------------------------------------------------------*/
@@ -111,7 +120,7 @@ BYTE   *dest;                           /* Pointer to target byte    */
     OBTAIN_MAINLOCK( regs );
     {
         /* OR byte with immediate operand, setting condition code */
-        regs->psw.cc = (H_ATOMIC_OP( dest, i2, or, Or, | ) != 0);
+        regs->psw.cc = (SI_OP( dest, i2, or, Or, | ) != 0);
     }
     RELEASE_MAINLOCK( regs );
 

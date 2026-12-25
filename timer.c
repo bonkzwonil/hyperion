@@ -241,8 +241,11 @@ bool    txf_PPA;                        /* true == PPA assist needed */
                     }
 
                     /* Calculate instructions per second */
-                    mipsrate = regs->instcount;
-                    regs->instcount   =  0;
+                    /* instcount belongs to the CPU thread. Resetting it
+                       here could get lost in the CPU's store buffer and
+                       everything would be counted twice.             */
+                    mipsrate = regs->instcount - regs->seencount;
+                    regs->seencount += mipsrate;
                     regs->prevcount += mipsrate;
                     mipsrate = diffrate(mipsrate, one_sec);
                     regs->mipsrate = mipsrate;
