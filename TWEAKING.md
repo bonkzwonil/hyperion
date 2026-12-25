@@ -65,6 +65,7 @@ a real S/370 MP.
 - 4.5 million random and edge operand pairs through old and new HFP routines: no difference. LINPACK residual unchanged (2.9173).
 
 ## Known limits
+- Changes 1 to 6 were measured with a PGO profile of the benchmarks only; the profile now also contains the two compilers.
 - After a program check the old code already lost up to 256 instructions in the counters (`i` read after `longjmp`, cpu.c). Unchanged.
 - The PGO profile in `pgo/profile-gcc13.tar` belongs to this source and to gcc 13. Record it again after larger changes.
 - Not tested: a real `docker build`, other host architectures (`divq` has a C fallback), production use over days.
@@ -73,6 +74,26 @@ a real S/370 MP.
 SIMD across consecutive opcodes (each depends on the previous one), superinstructions, computed goto, lazy condition codes, reordering REGS,
 `-O2`, LTO, `-fno-gcse`, gcc 15: no gain or not worth the risk.
 
-## Next step (not in this branch)
-An experiment translated the hot loop of PRIMFORH (10 guest instructions) by hand into one C function, called from the instruction loop:
-147 -> 269 MIPS for the whole program, 12 instead of about 70 ns per pass. That is what a block JIT could reach for integer code.
+## Disk I/O (branch worktree-jit)
+Found while measuring everyday work instead of benchmarks; LINPACK and the sieves do no I/O and do not change.
+Median of 5 runs against the state above, host CPU time:
+
+| Job | gain |
+|---|---|
+| FORTRAN H compile (4 steps) | **+37 %** |
+| Assembler F/XF assembly (8 steps) | **+10 %** |
+
+### 7. The channel buffer is no longer cleared completely (channel.c, hconsts.h)
+Every write or non-immediate control CCW, e.g. each seek, cleared the 64K channel buffer, with stores that bypass the cache. Now 4K at the start, and the
+length of each CCW plus 4K (`IOBUF_CLEAR`) before its data is fetched, are cleared. A device handler that reads more than 4K behind the
+CCW count would find old data instead of zeros; that would be a bug in the handler.
+
+### 8. Trace of compressed DASD: time of day once per second (cckddasd.c)
+The internal trace table of CCKD is on by default and called ctime() for each entry. If /etc/localtime does not exist, glibc
+tries to open it each time: 15,685 times in one FORTRAN job, now 14. The text is now kept until the second changes; the trace looks the same.
+
+Checked: Hercules tests as above; complete listings of assembler, FORTRAN, COBOL (KICKS) and IDCAMS jobs (74,000 lines) differ only in times
+and in the scratch volumes and data set names MVS chose. Not checked: tape, CTC and network devices, except for the Hercules tests.
+
+## Is a JIT worth it?
+See jit/README.md.
