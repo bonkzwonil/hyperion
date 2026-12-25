@@ -125,11 +125,12 @@ A syslog page took about 9,600 `send` calls. The escaping of `< > &` also sent a
 unchanged build (second round: 46 and 46). 74,000 lines of compiler, assembler and IDCAMS listings differ only in
 times and scratch names. 32 jobs with both CPUs busy and 10,152 web requests: RC 0, no errors, `locks` and
 `threads` commands work.
+The listings and the 32 jobs were run before the "100 ms" rule of section 10 was added, the rest again after it.
 
 ### Open: JES2 stopped once
 One of the test runs with this branch saw JES2 stop for 22 s while it was reading a deck; it went on when a started
-task ended. It did not happen again: 230 more large decks and 108,000 reader I/Os with this branch, none with the
-unchanged build either (190 decks, 93,000 I/Os). The cause is unknown; a timing problem made visible by the
+task ended. It did not happen again in 778 more decks with this branch (108,000 reader I/Os in the last run alone),
+nor in 665 decks with the unchanged build. The cause is unknown; a timing problem made visible by the
 cheaper locks cannot be excluded.
 
 Not to be confused with this one, which the unchanged build has too, also with one CPU: if a new deck
