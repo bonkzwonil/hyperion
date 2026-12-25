@@ -2767,6 +2767,7 @@ DEVBLK* dev;
 int     current_priority;               /* Current thread priority   */
 int     rc = 0;                         /* Return code               */
 u_int   waitcount = 0;                  /* Wait counter              */
+DEVBLK* named_dev = NULL;               /* Device in our thread name */
 
     UNREFERENCED( arg );
 
@@ -2804,9 +2805,11 @@ u_int   waitcount = 0;                  /* Wait counter              */
                 /* Set thread id */
                 dev->tid = thread_id();
 
-                /* Set thread name */
+                /* Set thread name (a system call: only if it changes) */
+                if (dev != named_dev)
                 {
                     char thread_name[16];
+                    named_dev = dev;
                     MSGBUF( thread_name, "dev %4.4X thrd", dev->devnum );
                     SET_THREAD_NAME( thread_name );
                 }
@@ -2851,10 +2854,15 @@ u_int   waitcount = 0;                  /* Wait counter              */
             )
                 break;
 
-            /* Show thread as idle */
+            /* Show thread as idle, but not between two I/Os: only if
+               the previous wait of 100 ms brought no work */
             waitcount++;
             sysblk.devtwait++;
-            SET_THREAD_NAME( "idle dev thrd" );
+            if (waitcount > 1 && named_dev)
+            {
+                named_dev = NULL;
+                SET_THREAD_NAME( "idle dev thrd" );
+            }
 
             /* Wait for work to arrive */
             rc = timed_wait_condition_relative_usecs
