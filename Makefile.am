@@ -100,7 +100,8 @@ endif
 dynamic_SRC = \
   dyncrypt.c  \
   dyngui.c    \
-  hdteq.c
+  hdteq.c     \
+  blocksamp.c
 
 dyndev_SRC =  \
   awstape.c   \
@@ -189,6 +190,7 @@ HERCLIBS2 =     \
 HERCMODS =      \
   dyncrypt.la   \
   dyngui.la     \
+  blocksamp.la  \
   hdteq.la      \
   hdtptp.la     \
   hdtqeth.la    \
@@ -273,6 +275,10 @@ EXTRA_PROGRAMS = hercifc
 dyncrypt_la_SOURCES = dyncrypt.c
 dyncrypt_la_LDFLAGS = $(DYNMOD_LD_FLAGS)
 dyncrypt_la_LIBADD  = $(DYNMOD_LD_ADD)
+
+blocksamp_la_SOURCES = blocksamp.c
+blocksamp_la_LDFLAGS = $(DYNMOD_LD_FLAGS)
+blocksamp_la_LIBADD  = $(DYNMOD_LD_ADD)
 
 dyngui_la_SOURCES   = dyngui.c
 dyngui_la_LDFLAGS   = $(DYNMOD_LD_FLAGS)
