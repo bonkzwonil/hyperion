@@ -263,6 +263,38 @@ void cgibin_psw(WEBBLK *webblk)
 }
 
 /*-------------------------------------------------------------------*/
+/* Collect small pieces of output, so that not each of them (e.g.    */
+/* each character of the syslog) becomes a system call of its own.   */
+/*-------------------------------------------------------------------*/
+typedef struct WEBBUF
+{
+    int     sock;                       /* Socket to write to        */
+    size_t  len;                        /* Bytes in buf              */
+    char    buf[ 8192 ];
+}
+WEBBUF;
+
+static void webbuf_flush( WEBBUF* wb )
+{
+    if (wb->len)
+        hwrite( wb->sock, wb->buf, (int) wb->len );
+    wb->len = 0;
+}
+
+static void webbuf_putc( WEBBUF* wb, char c )
+{
+    if (wb->len >= sizeof( wb->buf ))
+        webbuf_flush( wb );
+    wb->buf[ wb->len++ ] = c;
+}
+
+static void webbuf_puts( WEBBUF* wb, const char* str )
+{
+    while (*str)
+        webbuf_putc( wb, *str++ );
+}
+
+/*-------------------------------------------------------------------*/
 /*                         cgibin_syslog                             */
 /*-------------------------------------------------------------------*/
 void cgibin_syslog(WEBBLK *webblk)
@@ -275,6 +307,7 @@ char   *value;
 int     autorefresh = 0;
 int     refresh_interval = 5;
 int     msgcount = 22;
+WEBBUF  wb = { webblk->sock, 0, {0} };
 
     if ((command = cgi_variable(webblk,"command")))
     {
@@ -350,16 +383,16 @@ int     msgcount = 22;
             switch ( *wrk_bufptr )
             {
             case '<':
-                hwrite( webblk->sock, AMP_LT     , sizeof(AMP_LT) );
+                webbuf_puts( &wb, AMP_LT );
                 break;
             case '>':
-                hwrite( webblk->sock, AMP_GT     , sizeof(AMP_GT) );
+                webbuf_puts( &wb, AMP_GT );
                 break;
             case '&':
-                hwrite( webblk->sock, AMP_AMP    , sizeof(AMP_AMP));
+                webbuf_puts( &wb, AMP_AMP );
                 break;
             default:
-                hwrite( webblk->sock, wrk_bufptr , 1              );
+                webbuf_putc( &wb, *wrk_bufptr );
                 break;
             }
 
@@ -371,6 +404,7 @@ int     msgcount = 22;
         if ( sav_wrk )
             free( sav_wrk );
     }
+    webbuf_flush( &wb );
 
     hprintf(webblk->sock, "</PRE>\n");
 
@@ -1206,42 +1240,47 @@ void cgibin_xml_rates_info(WEBBLK *webblk)
 /* Helpers: properly escape a string for safe inclusion in JSON      */
 /* NOTE: char version required for when no trailing \0 - syslog !    */
 /*-------------------------------------------------------------------*/
-static void json_escape_char(int sock, char c)
+static void json_escape_char( WEBBUF* wb, char c )
 {
+    char hex[ 8 ];
+
     switch (c)
     {
-        case '"':   hprintf(sock, "\\\"");  break;
-        case '\\':  hprintf(sock, "\\\\");  break;
-        case '\b':  hprintf(sock, "\\b");   break;
-        case '\f':  hprintf(sock, "\\f");   break;
-        case '\n':  hprintf(sock, "\\n");   break;
-        case '\r':  hprintf(sock, "\\r");   break;
-        case '\t':  hprintf(sock, "\\t");   break;
+        case '"':   webbuf_puts( wb, "\\\"" );  break;
+        case '\\':  webbuf_puts( wb, "\\\\" );  break;
+        case '\b':  webbuf_puts( wb, "\\b"  );  break;
+        case '\f':  webbuf_puts( wb, "\\f"  );  break;
+        case '\n':  webbuf_puts( wb, "\\n"  );  break;
+        case '\r':  webbuf_puts( wb, "\\r"  );  break;
+        case '\t':  webbuf_puts( wb, "\\t"  );  break;
         default  :
-            if (isprint(c))
-                hprintf(sock, "%c", c);
+            /* (unsigned, otherwise 0x80 and up become 8 hex digits) */
+            if (isprint( (unsigned char) c ))
+                webbuf_putc( wb, c );
             else
-                hprintf(sock, "\\u%04X", c);
+            {
+                snprintf( hex, sizeof( hex ), "\\u%04X", (unsigned char) c );
+                webbuf_puts( wb, hex );
+            }
             break;
     }
 }
 
 static void json_escape_string(int sock, const char *str)
 {
-    char c;
+    WEBBUF wb;
+    char   c;
 
-    if (!str || !*str)
-    {
-        hprintf(sock, "\"\"");
-        return;
-    }
+    wb.sock = sock;
+    wb.len  = 0;
 
-    hprintf(sock, "\"");
+    webbuf_putc( &wb, '"' );
 
-    while ((c = *str++))
-       json_escape_char(sock, c);
+    while (str && (c = *str++))
+        json_escape_char( &wb, c );
 
-    hprintf(sock, "\"");
+    webbuf_putc( &wb, '"' );
+    webbuf_flush( &wb );
 }
 
 /*-------------------------------------------------------------------*/
@@ -1696,6 +1735,7 @@ void cgibin_api_v1_syslog(WEBBLK *webblk)
     char   *command;
     char   *value;
     int     msgcount = 22;
+    WEBBUF  wb = { webblk->sock, 0, {0} };
     int     index = -1;
     int     newline = true;
     int     first = true;
@@ -1750,19 +1790,19 @@ void cgibin_api_v1_syslog(WEBBLK *webblk)
             if  ( newline )
             {
                 if ( ! first)
-                    hwrite( webblk->sock, ",", 1);
+                    webbuf_putc( &wb, ',' );
                 else
                     first = false;
-                hwrite( webblk->sock, "\"", 1);
+                webbuf_putc( &wb, '"' );
                 newline = false;
             }
             if ((c = *wrk_bufptr++) == '\n' )   // end of this line - new array element
             {
-                hwrite(webblk->sock,"\"", 1);
+                webbuf_putc( &wb, '"' );
                 newline = true;
             }
             else
-                json_escape_char(webblk->sock, c);
+                json_escape_char( &wb, c );
 
         }
 
@@ -1771,6 +1811,7 @@ void cgibin_api_v1_syslog(WEBBLK *webblk)
             free( sav_wrk );
     }
 
+    webbuf_flush( &wb );
     hprintf(webblk->sock,"],");
     hprintf(webblk->sock,"\"index\": %d",logbuf_idx);
     hprintf(webblk->sock,"}");
